@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/sikozonpc/ecom/internal/database"
@@ -19,9 +21,24 @@ func main() {
 		os.Exit(1)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	db, err := database.OpenPostgres(ctx, dsn)
-	cancel()
+	addr := os.Getenv("ADDR")
+	if addr == "" {
+		port := os.Getenv("PORT")
+		if port != "" {
+			addr = ":" + port
+		} else {
+			addr = ":8080"
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	initCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	poolCfg := database.DefaultPoolConfig()
+	db, err := database.OpenPostgres(initCtx, dsn, poolCfg)
 	if err != nil {
 		slog.Error("Failed to connect to database", "error", err)
 		os.Exit(1)
@@ -29,14 +46,15 @@ func main() {
 	defer db.Close()
 
 	cfg := &config{
-		addr: ":8080",
+		addr: addr,
 	}
 	api := &application{
 		config: cfg,
 		db:     db,
 	}
-	if err := api.run(api.mount()); err != nil {
-		slog.Error("Server failed to start", "error", err)
+
+	if err := api.run(ctx, api.mount()); err != nil {
+		slog.Error("Server terminated unexpectedly", "error", err)
 		os.Exit(1)
 	}
 }
